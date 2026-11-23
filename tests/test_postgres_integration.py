@@ -1,6 +1,7 @@
 """Integration tests running against the live local PostgreSQL container."""
 
 from datetime import datetime, timezone
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import create_engine, text
@@ -29,11 +30,14 @@ def test_postgresql_dialect_upsert_and_idempotency(pg_repo):
     t1 = datetime(2026, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
     t2 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
 
+    # Use a unique external_id per test invocation to guarantee test isolation
+    unique_ext_id = f"pg-{uuid4().hex[:8]}"
+
     rec1 = NormalizedRecord(
         source="github",
         resource="issues",
-        external_id="pg-9001",
-        natural_key="test/repo#9001",
+        external_id=unique_ext_id,
+        natural_key=f"test/repo#{unique_ext_id}",
         payload={"title": "PG Integration Initial", "state": "open"},
         source_created_at=t1,
         source_updated_at=t1,
@@ -53,8 +57,8 @@ def test_postgresql_dialect_upsert_and_idempotency(pg_repo):
     rec1_updated = NormalizedRecord(
         source="github",
         resource="issues",
-        external_id="pg-9001",
-        natural_key="test/repo#9001",
+        external_id=unique_ext_id,
+        natural_key=f"test/repo#{unique_ext_id}",
         payload={"title": "PG Integration Updated In Place", "state": "closed"},
         source_created_at=t1,
         source_updated_at=t2,
