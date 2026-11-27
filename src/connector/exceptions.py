@@ -1,31 +1,27 @@
-"""Custom exceptions for the API Data Connector Platform."""
-
 from typing import Optional
 
 
 class ConnectorError(Exception):
-    """Base exception for all connector errors."""
+    pass
 
 
 class ConfigurationError(ConnectorError):
-    """Raised when application configuration is missing or invalid."""
+    pass
 
 
 class AdapterError(ConnectorError):
-    """Base exception for external API adapter failures."""
+    pass
 
 
 class TransientError(AdapterError):
-    """Errors that may succeed upon retry (5xx, network timeouts)."""
+    pass
 
 
 class PermanentError(AdapterError):
-    """Errors that will not succeed upon retry (401, 403 non-rate-limit, 404)."""
+    pass
 
 
 class RateLimitError(TransientError):
-    """Raised when an external API rate limit is exceeded (HTTP 429 or 403)."""
-
     def __init__(
         self,
         message: str,
@@ -42,8 +38,8 @@ class RateLimitError(TransientError):
 
 
 class ValidationError(ConnectorError):
-    """Raised when record validation fails."""
+    pass
 
 
 class DatabaseError(ConnectorError):
-    """Raised when database operations encounter an unrecoverable failure."""
+    pass
