@@ -1,4 +1,4 @@
-"""Reliable synchronous HTTP client with bounded retries and rate limit handling."""
+"""HTTP client wrapper with retries and rate limit handling."""
 
 from __future__ import annotations
 
@@ -19,8 +19,6 @@ logger = logging.getLogger(__name__)
 
 
 class HttpClient:
-    """Wrapper around httpx.Client implementing bounded retries, rate-limiting, and error taxonomy."""
-
     def __init__(
         self,
         base_url: Optional[str] = None,
@@ -65,7 +63,6 @@ class HttpClient:
         params: Optional[Dict[str, Any]] = None,
         headers: Optional[Dict[str, str]] = None,
     ) -> httpx.Response:
-        """Execute a GET request with bounded retries and rate limit handling."""
         attempt = 0
         last_exception: Optional[Exception] = None
 
@@ -74,7 +71,6 @@ class HttpClient:
                 response = self._client.get(url, params=params, headers=headers)
                 rate_info = RetryPolicy.parse_github_rate_limits(dict(response.headers))
 
-                # Check for rate-limiting
                 is_rate_limited = (
                     response.status_code == 429
                     or (response.status_code == 403 and rate_info.remaining == 0)
@@ -86,9 +82,8 @@ class HttpClient:
                         attempt, retry_after=rate_info.retry_after
                     )
                     logger.warning(
-                        "Rate limit encountered (status %d). Remaining: %s. Retrying in %.2fs (attempt %d/%d).",
+                        "Rate limit encountered (%d). Retrying in %.2fs (attempt %d/%d).",
                         response.status_code,
-                        rate_info.remaining,
                         wait_seconds,
                         attempt + 1,
                         self.retry_policy.max_retries,
@@ -105,13 +100,12 @@ class HttpClient:
                         remaining=rate_info.remaining,
                     )
 
-                # Check for transient server errors (5xx)
                 if self.retry_policy.is_retryable_status(response.status_code):
                     wait_seconds = self.retry_policy.calculate_backoff(
                         attempt, retry_after=rate_info.retry_after
                     )
                     logger.warning(
-                        "Transient HTTP %d received. Retrying in %.2fs (attempt %d/%d).",
+                        "Transient HTTP %d. Retrying in %.2fs (attempt %d/%d).",
                         response.status_code,
                         wait_seconds,
                         attempt + 1,
@@ -125,7 +119,6 @@ class HttpClient:
                         f"Server error HTTP {response.status_code} persisted after {attempt} retries: {response.text}"
                     )
 
-                # Check for non-retryable 4xx client errors
                 if 400 <= response.status_code < 500:
                     raise PermanentError(
                         f"Client error HTTP {response.status_code}: {response.text}"

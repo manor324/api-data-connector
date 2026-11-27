@@ -1,4 +1,4 @@
-"""Database repository handling schema lifecycle, atomic upserts, and sync state."""
+"""Database repository for record upserts, watermark tracking, and run history."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from sqlalchemy import (
     desc,
     func,
     select,
-    text,
 )
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -32,8 +31,6 @@ logger = logging.getLogger(__name__)
 
 
 class DatabaseRepository:
-    """Repository managing relational persistence for records, watermark checkpoints, and run metrics."""
-
     def __init__(self, engine_or_url: Union[str, Engine]) -> None:
         if isinstance(engine_or_url, str):
             self.engine = create_engine(engine_or_url)
@@ -42,15 +39,12 @@ class DatabaseRepository:
         self.dialect_name = self.engine.dialect.name
 
     def create_tables(self) -> None:
-        """Create all tables and indexes if they do not exist."""
         metadata.create_all(self.engine)
 
     def drop_tables(self) -> None:
-        """Drop all tables (used primarily in test fixture teardown)."""
         metadata.drop_all(self.engine)
 
     def get_watermark(self, source: str, resource: str) -> Optional[datetime]:
-        """Fetch the latest committed watermark for the source/resource."""
         stmt = select(sync_state.c.watermark).where(
             and_(
                 sync_state.c.source == source,
@@ -64,7 +58,6 @@ class DatabaseRepository:
             return result
 
     def get_sync_state(self, source: str, resource: str) -> Optional[Dict[str, Any]]:
-        """Fetch the full sync state row."""
         stmt = select(sync_state).where(
             and_(
                 sync_state.c.source == source,
@@ -83,7 +76,6 @@ class DatabaseRepository:
             return d
 
     def reset_watermark(self, source: str, resource: str) -> None:
-        """Clear the sync watermark and cursor to allow a clean restart."""
         with self.engine.begin() as conn:
             conn.execute(
                 sync_state.delete().where(
@@ -95,7 +87,6 @@ class DatabaseRepository:
             )
 
     def record_run_start(self, run: RunSummary) -> None:
-        """Persist a new running sync execution record."""
         stmt = sync_runs.insert().values(
             run_id=str(run.run_id),
             source=run.source,
@@ -119,7 +110,6 @@ class DatabaseRepository:
         metrics: SyncMetrics,
         error_message: Optional[str] = None,
     ) -> None:
-        """Update run summary upon completion or fatal termination."""
         stmt = (
             sync_runs.update()
             .where(sync_runs.c.run_id == str(run_id))
@@ -145,7 +135,6 @@ class DatabaseRepository:
         message: str,
         record_identifier: Optional[str] = None,
     ) -> None:
-        """Log a failure event into sync_errors."""
         stmt = sync_errors.insert().values(
             run_id=str(run_id),
             record_identifier=record_identifier,
@@ -165,20 +154,16 @@ class DatabaseRepository:
         watermark: Optional[datetime] = None,
         cursor: Optional[str] = None,
     ) -> Tuple[int, int]:
-        """Atomically upsert a batch of normalized records and advance the sync checkpoint.
+        """Upsert a batch of records and update the sync watermark within one transaction.
 
         Returns (inserted_count, updated_count).
-        Executed within a single database transaction so that a failure during record
-        insertion will rollback the checkpoint update.
         """
         if not records:
-            # Advance checkpoint even if page was empty
             if watermark or cursor:
                 self._update_checkpoint(source, resource, watermark, cursor)
             return 0, 0
 
         with self.engine.begin() as conn:
-            # Find which external_ids already exist to accurately count inserts vs updates
             external_ids = [r.external_id for r in records]
             existing_ids_query = select(source_records.c.external_id).where(
                 and_(
@@ -224,7 +209,6 @@ class DatabaseRepository:
                         },
                     )
                 else:
-                    # SQLite dialect
                     stmt = sqlite_insert(source_records).values(**val_dict)
                     stmt = stmt.on_conflict_do_update(
                         index_elements=["source", "resource", "external_id"],
@@ -239,7 +223,6 @@ class DatabaseRepository:
                     )
                 conn.execute(stmt)
 
-            # Atomically update checkpoint inside the same transaction
             if watermark or cursor:
                 state_dict = {
                     "source": source,
@@ -310,7 +293,6 @@ class DatabaseRepository:
             conn.execute(stmt)
 
     def get_total_records(self, source: str, resource: str) -> int:
-        """Count total persisted records for the given source and resource."""
         stmt = (
             select(func.count())
             .select_from(source_records)
@@ -325,7 +307,6 @@ class DatabaseRepository:
             return conn.execute(stmt).scalar() or 0
 
     def get_recent_runs(self, limit: int = 5) -> List[Dict[str, Any]]:
-        """Fetch the most recent sync executions."""
         stmt = (
             select(sync_runs)
             .order_by(desc(sync_runs.c.started_at))
@@ -335,7 +316,6 @@ class DatabaseRepository:
             return [dict(r) for r in conn.execute(stmt).mappings().all()]
 
     def get_error_count(self, run_id: Optional[Union[UUID, str]] = None) -> int:
-        """Count recorded errors, optionally filtered by run ID."""
         stmt = select(func.count()).select_from(sync_errors)
         if run_id:
             stmt = stmt.where(sync_errors.c.run_id == str(run_id))

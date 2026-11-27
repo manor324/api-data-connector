@@ -1,4 +1,4 @@
-"""Data models and normalization schemas."""
+"""Pydantic schemas for raw payloads, normalized records, and run metrics."""
 
 from __future__ import annotations
 
@@ -10,8 +10,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class GitHubUser(BaseModel):
-    """Normalized GitHub user reference."""
-
     model_config = ConfigDict(extra="ignore")
 
     id: int
@@ -21,8 +19,6 @@ class GitHubUser(BaseModel):
 
 
 class GitHubLabel(BaseModel):
-    """Normalized GitHub issue/PR label."""
-
     model_config = ConfigDict(extra="ignore")
 
     id: Optional[int] = None
@@ -32,8 +28,6 @@ class GitHubLabel(BaseModel):
 
 
 class GitHubIssueRaw(BaseModel):
-    """Validation schema for raw GitHub Issue or Pull Request."""
-
     model_config = ConfigDict(extra="ignore")
 
     id: int
@@ -69,7 +63,6 @@ class GitHubIssueRaw(BaseModel):
         store_raw: bool = False,
         raw_dict: Optional[dict[str, Any]] = None,
     ) -> NormalizedRecord:
-        """Transform raw GitHub payload into the canonical NormalizedRecord."""
         payload: dict[str, Any] = {
             "number": self.number,
             "title": self.title,
@@ -97,8 +90,6 @@ class GitHubIssueRaw(BaseModel):
 
 
 class NormalizedRecord(BaseModel):
-    """Canonical record shape expected by persistence storage."""
-
     model_config = ConfigDict(extra="ignore")
 
     source: str
@@ -121,8 +112,6 @@ class NormalizedRecord(BaseModel):
 
 
 class SyncMetrics(BaseModel):
-    """Real execution counters for a sync run."""
-
     records_fetched: int = 0
     records_inserted: int = 0
     records_updated: int = 0
@@ -131,13 +120,11 @@ class SyncMetrics(BaseModel):
 
 
 class RunSummary(BaseModel):
-    """Audit summary for a completed or failed synchronization run."""
-
     run_id: UUID = Field(default_factory=uuid4)
     source: str
     resource: str
-    run_type: str  # 'backfill' or 'incremental'
-    status: str  # 'running', 'success', 'failed', 'interrupted'
+    run_type: str
+    status: str
     started_at: datetime
     ended_at: Optional[datetime] = None
     metrics: SyncMetrics = Field(default_factory=SyncMetrics)

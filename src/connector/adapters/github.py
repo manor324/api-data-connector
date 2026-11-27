@@ -1,4 +1,4 @@
-"""GitHub Issues & Pull Requests adapter implementation."""
+"""GitHub Issues & Pull Requests adapter."""
 
 from __future__ import annotations
 
@@ -20,13 +20,10 @@ from connector.models import GitHubIssueRaw, NormalizedRecord
 
 logger = logging.getLogger(__name__)
 
-# Regex for parsing standard RFC 5988 Link headers: <url>; rel="next"
 LINK_RE = re.compile(r'<([^>]+)>;\s*rel="([^"]+)"')
 
 
 class GitHubIssuesAdapter(BaseSourceAdapter):
-    """Source adapter for GitHub Repository Issues and Pull Requests."""
-
     def __init__(
         self,
         http_client: HttpClient,
@@ -48,7 +45,6 @@ class GitHubIssuesAdapter(BaseSourceAdapter):
 
     @staticmethod
     def parse_next_link(link_header: Optional[str]) -> Optional[str]:
-        """Extract the next page URL from RFC 5988 Link header."""
         if not link_header:
             return None
         matches = LINK_RE.findall(link_header)
@@ -63,11 +59,6 @@ class GitHubIssuesAdapter(BaseSourceAdapter):
         watermark: Optional[datetime] = None,
         page_size: int = 50,
     ) -> PageResult:
-        """Fetch a page of GitHub issues.
-
-        If cursor is provided and starts with http, it is treated as a direct next URL.
-        Otherwise it is treated as page number.
-        """
         if cursor and cursor.startswith("http"):
             url = cursor
             params = None
@@ -79,10 +70,7 @@ class GitHubIssuesAdapter(BaseSourceAdapter):
                 "direction": "asc",
                 "per_page": page_size,
             }
-            if cursor:
-                params["page"] = cursor
-            else:
-                params["page"] = "1"
+            params["page"] = cursor if cursor else "1"
 
             if watermark is not None:
                 if watermark.tzinfo is None:
@@ -100,13 +88,10 @@ class GitHubIssuesAdapter(BaseSourceAdapter):
         next_link = self.parse_next_link(link_header)
         rate_info = RetryPolicy.parse_github_rate_limits(dict(response.headers))
 
-        # Check whether more records exist
         if next_link:
             has_more = True
             next_cursor = next_link
         else:
-            # Fallback if Link header was missing: if we got exactly page_size items,
-            # there could be more on the next page
             has_more = False
             next_cursor = None
             if len(raw_items) == page_size and params and "page" in params:
@@ -129,7 +114,6 @@ class GitHubIssuesAdapter(BaseSourceAdapter):
         raw_items: List[Dict[str, Any]],
         store_raw: bool = False,
     ) -> Tuple[List[NormalizedRecord], List[ValidationErrorInfo]]:
-        """Validate and normalize raw GitHub issues/PRs."""
         valid_records: List[NormalizedRecord] = []
         validation_errors: List[ValidationErrorInfo] = []
 

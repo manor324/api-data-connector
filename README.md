@@ -1,70 +1,63 @@
-# API Data Connector Platform
+# API Data Connector
 
-A reliable, production-grade API data ingestion and incremental synchronisation engine built in Python and PostgreSQL.
+A Python data connector that extracts records from paginated REST APIs, validates schemas, and incrementally synchronises them into PostgreSQL.
 
-Designed for modern ELT/ETL pipelines, this connector extracts records from paginated REST APIs, validates and normalises incoming payloads, manages durable high-watermark state, enforces idempotent relational upserts, handles rate limits and network transient errors with full-jitter exponential backoff, and provides comprehensive run observability.
+Built to handle real-world ingestion challenges: timestamp-based incremental watermarks, late-arriving updates, idempotent relational upserts, and rate limit backoff.
 
 ---
 
-## Architecture Overview
+## Architecture
 
 ```mermaid
 flowchart TD
-    API["External REST API (GitHub Issues)"] <-->|Bounded Retries & Backoff| HTTPClient["Reliable HTTP Client"]
-    HTTPClient --> Adapter["Source Adapter (GitHubIssuesAdapter)"]
-    Adapter -->|Raw Payloads| Validator["Validation & Normalization (Pydantic v2)"]
-    Validator -->|Normalized Records| Orchestrator["Sync Orchestrator"]
-    Validator -.->|Malformed Items| SyncErrors[("sync_errors")]
+    API["External API (GitHub REST)"] <-->|Retries & Jittered Backoff| HTTPClient["HttpClient"]
+    HTTPClient --> Adapter["GitHubIssuesAdapter"]
+    Adapter -->|Raw Dicts| Validator["Pydantic Validation"]
+    Validator -->|Normalized Records| Orchestrator["SyncOrchestrator"]
+    Validator -.->|Invalid Items| SyncErrors[("sync_errors")]
     
-    Orchestrator <-->|Watermark & Cursor| SyncState[("sync_state")]
-    Orchestrator -->|Atomic Upsert Transaction| SourceRecords[("source_records\n(ON CONFLICT DO UPDATE)")]
-    Orchestrator -->|Run Audit & Counters| SyncRuns[("sync_runs")]
+    Orchestrator <-->|Watermark / Cursor| SyncState[("sync_state")]
+    Orchestrator -->|Atomic Upsert Transaction| SourceRecords[("source_records")]
+    Orchestrator -->|Run Audit| SyncRuns[("sync_runs")]
 ```
 
-### Component Highlights
-1. **Source Adapter Layer**: Cleanly decouples API-specific HTTP logic (RFC 5988 `Link` headers, query parameters, auth) from downstream storage.
-2. **Resilience & Rate Limiting**: Implements bounded exponential backoff with full jitter to avoid the thundering herd problem. Inspects and honors HTTP `429`, `Retry-After`, and `x-ratelimit-*` headers.
-3. **Data Normalization**: Transforms heterogeneous raw records (both GitHub Issues and Pull Requests) into a strongly typed `NormalizedRecord` with UTC normalization.
-4. **Relational Upsert Storage**: Persists records into PostgreSQL using `ON CONFLICT (source, resource, external_id) DO UPDATE`, guaranteeing strict idempotency with zero duplicate rows.
-5. **Incremental Watermark Ingestion**: Employs timestamp-based watermarks with a configurable safety overlap buffer (e.g. 30 seconds) to mitigate clock skew and late-arriving provider transactions.
-6. **Atomic Checkpointing & Crash Recovery**: Commits record batches and the state watermark in the same database transaction, ensuring seamless resumption upon process restart.
+### Key Design Choices
+
+- **Source Decoupling**: API-specific pagination (RFC 5988 `Link` headers, query parameters, auth) is isolated in adapter classes behind `BaseSourceAdapter`. Downstream storage does not know about the upstream HTTP structure.
+- **Idempotent Upserts**: Records are stored using composite natural keys `(source, resource, external_id)` with PostgreSQL `ON CONFLICT DO UPDATE`. Re-syncing the same data updates modified fields in place without generating duplicate rows.
+- **Watermark Overlap Buffer**: Pure equality watermarks (`since = last_watermark`) miss records committed during provider clock skew or transaction commit lag. The orchestrator rewinds the query watermark by a configurable buffer (default 30 seconds), relying on upserts to handle re-evaluated records safely.
+- **Transactional Checkpointing**: Records and the watermark state are committed in the same database transaction per page. If a run is interrupted, it rolls back cleanly and resumes from the last completed page cursor or watermark.
+- **Bounded Jittered Backoff**: Network timeouts and HTTP 429/5xx errors use exponential backoff with full jitter to avoid synchronization spikes, and respect `Retry-After` headers.
 
 ---
 
 ## Database Schema
 
-| Table | Purpose |
-| :--- | :--- |
-| **`source_records`** | Stores validated domain payloads with natural keys, source timestamps, and upsert conflict resolution. |
-| **`sync_state`** | Durable high-watermark timestamps and pagination cursors per pipeline. |
-| **`sync_runs`** | Audit ledger recording execution status, start/end timestamps, and exact counters (`fetched`, `inserted`, `updated`, `skipped`, `failed`). |
-| **`sync_errors`** | Diagnostic dead-letter store capturing invalid records or stage failures without halting the pipeline. |
-
-For detailed column definitions and indexes, see [docs/schema.md](file:///home/mayur-ub/.gemini/antigravity/scratch/api-data-connector/docs/schema.md).
+- **`source_records`**: Stores normalized payloads, provider timestamps, and natural keys with `UNIQUE(source, resource, external_id)`.
+- **`sync_state`**: Stores the high-watermark timestamp and resume cursor per source and resource.
+- **`sync_runs`**: Records run metadata, status (`running`, `success`, `failed`), timestamps, and exact counters (`fetched`, `inserted`, `updated`, `skipped`, `failed`).
+- **`sync_errors`**: Dead-letter store for invalid payloads or stage errors, allowing valid records to proceed.
 
 ---
 
-## Quickstart & Local Setup
+## Getting Started
 
 ### Prerequisites
-- Python 3.11+ (Python 3.14 verified)
-- Docker (for local PostgreSQL container)
+- Python 3.11+
+- Docker (for local PostgreSQL)
 
-### 1. Environment Setup
-Clone or navigate to the project directory:
+### 1. Setup Virtual Environment
 ```bash
-cd api-data-connector
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
 ### 2. Configure Environment
-Copy the example environment template:
 ```bash
 cp .env.example .env
 ```
-Default `.env` configuration:
+Default configuration connects to local PostgreSQL:
 ```ini
 DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/connector_db
 GITHUB_OWNER=psf
@@ -76,30 +69,24 @@ CONNECTOR_BACKOFF_FACTOR=1.5
 CONNECTOR_OVERLAP_SECONDS=30
 CONNECTOR_STORE_RAW_PAYLOAD=false
 ```
-*(Note: You may also set `DATABASE_URL=sqlite:///connector.db` for lightweight zero-Docker execution).*
+*(You can also set `DATABASE_URL=sqlite:///connector.db` for zero-Docker testing).*
 
-### 3. Start PostgreSQL
-Use the included helper script to launch a PostgreSQL 16 container:
+### 3. Start PostgreSQL & Initialize Tables
 ```bash
 ./scripts/db.sh up
-```
-*(Or use `docker compose up -d` if `docker-compose` is installed).*
-
-### 4. Initialize Database Schema
-```bash
 connector init-db
 ```
 
 ---
 
-## CLI Usage & Example Output
+## CLI Usage
 
-### Run Incremental Sync
-Sync newly updated records since the last committed watermark:
+### Incremental Sync
+Sync records updated since the last committed watermark:
 ```bash
 connector sync --max-pages 2
 ```
-**Sample Output:**
+Example output:
 ```text
 Starting incremental sync for psf/requests...
 2026-11-23 23:56:03 [INFO] connector.orchestrator.engine: Fetching page 1 for github/issues (cursor=None, watermark=2026-01-01T11:59:30+00:00)
@@ -118,8 +105,8 @@ Records Skipped:  0
 Records Failed:   0
 ```
 
-### Prove Idempotency (Repeat Sync)
-Re-running the sync demonstrates that existing records are updated in place with zero row duplication:
+### Check Idempotency
+Re-running the sync demonstrates that previously ingested records are updated rather than duplicated:
 ```bash
 connector sync --max-pages 1
 ```
@@ -133,7 +120,7 @@ Records Skipped:  0
 Records Failed:   0
 ```
 
-### Inspect Pipeline Status & Audit History
+### Check Status & History
 ```bash
 connector status
 ```
@@ -155,47 +142,34 @@ State Updated:     2026-11-23 18:26:11.876772+00:00
 ```
 
 ### Reset State
-To reset the pipeline watermark and force a clean backfill:
+Clears the watermark and cursor to rerun an initial backfill:
 ```bash
 connector reset-state
 ```
 
 ---
 
-## Automated Testing
+## Testing
 
-The automated test suite runs **100% offline** using `httpx.MockTransport` and deterministic fixtures. Tests cover:
-- Multi-page pagination traversal
-- Malformed payload skipping and error ledger recording
-- Rate limiting (HTTP 429) and `Retry-After` header adherence
-- Bounded exponential backoff with full jitter and retry exhaustion
-- Atomic PostgreSQL `ON CONFLICT` upserts and repeat-run duplicate prevention
-- Checkpoint persistence and crash recovery
-- CLI command execution and JSON serialization
+The test suite runs offline using `httpx.MockTransport` and deterministic fixtures, plus PostgreSQL integration checks when the local container is up.
 
-Run all tests:
 ```bash
 pytest
 ```
-**Actual Test Results:**
-```text
-============================== 32 passed in 0.29s ==============================
-```
+
+Tests cover:
+- Multi-page pagination traversal
+- Malformed payload skipping and error ledger recording
+- Rate limiting (HTTP 429) and `Retry-After` header parsing
+- Jittered retry backoff and retry exhaustion
+- Atomic upserts and duplicate prevention
+- Checkpoint persistence and crash recovery
+- CLI execution and JSON serialization
 
 ---
 
-## Known Assumptions & Limitations
+## Limitations
 
-1. **Watermark Overlap Buffer vs. Provider Clock Skew**:
-   - The connector uses a 30-second rewind buffer on incremental runs. If provider database clock skew or an uncommitted transaction exceeds 30 seconds, records committed in that window could theoretically be missed. For mission-critical replication, this buffer can be tuned via `CONNECTOR_OVERLAP_SECONDS`.
-2. **Deletions / Hard-Deletes**:
-   - The REST API endpoint reflects creations and updates. If an issue is permanently deleted on GitHub rather than closed, the API does not emit a deletion tombstone. Handling hard deletes would require periodic full reconciliation passes or webhook event streams.
-3. **GitHub API Rate Limits**:
-   - Unauthenticated requests are bounded at 60 req/hr. For heavy production backfills, providing `GITHUB_TOKEN` in `.env` increases the limit to 5,000 req/hr.
-
----
-
-## Resume Evidence (Truthful & Verified)
-
-> **Draft Resume Bullet:**
-> "Designed and implemented a production-grade API data connector platform in Python and PostgreSQL; built incremental synchronization using timestamp watermarks and a safety overlap window, atomic `ON CONFLICT` relational upserts ensuring idempotency, and bounded full-jitter retry policies handling rate limits (HTTP 429 / `Retry-After`); verified with a 32-test automated suite executing in 0.29s using mocked HTTP transports."
+- **Hard Deletes**: The GitHub REST API does not provide deletion tombstones for permanently removed issues. Reflecting hard deletes requires periodic full reconciliation.
+- **Provider Lag**: The default overlap buffer is 30 seconds. If an API provider has commit delays exceeding that window, `CONNECTOR_OVERLAP_SECONDS` should be scaled accordingly.
+- **Unauthenticated Rate Limits**: GitHub limits unauthenticated requests to 60 req/hr. Set `GITHUB_TOKEN` in `.env` for 5,000 req/hr.

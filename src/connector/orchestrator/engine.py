@@ -1,4 +1,4 @@
-"""Sync orchestrator coordinating extraction, validation, transaction boundaries, and state."""
+"""Sync orchestrator coordinating extraction, validation, and persistence."""
 
 from __future__ import annotations
 
@@ -15,8 +15,6 @@ logger = logging.getLogger(__name__)
 
 
 class SyncOrchestrator:
-    """Orchestrates ingestion runs, manages watermark bounds, and guarantees transactional upserts."""
-
     def __init__(
         self,
         adapter: BaseSourceAdapter,
@@ -40,14 +38,6 @@ class SyncOrchestrator:
         since_override: Optional[datetime] = None,
         resume_cursor: bool = False,
     ) -> RunSummary:
-        """Execute a synchronization run.
-
-        Parameters:
-            run_type: 'incremental' or 'backfill'
-            max_pages_override: Limit number of pages (useful for bounded ingestion/testing)
-            since_override: Explicit start timestamp override
-            resume_cursor: If True and an in-progress cursor exists, resume from it
-        """
         run_id = uuid4()
         started_at = datetime.now(timezone.utc)
         metrics = SyncMetrics()
@@ -65,12 +55,11 @@ class SyncOrchestrator:
                 stored_wm = stored_state["watermark"]
                 if stored_wm.tzinfo is None:
                     stored_wm = stored_wm.replace(tzinfo=timezone.utc)
-                # Rewind watermark by overlap_seconds to handle clock-skew & late-arriving records
+                # Rewind watermark by overlap_seconds to catch records with commit latency or clock skew
                 query_watermark = stored_wm - timedelta(seconds=self.overlap_seconds)
                 logger.info(
-                    "Incremental sync using watermark: %s (rewound from %s with %ds overlap)",
+                    "Incremental sync using watermark: %s (rewound by %ds)",
                     query_watermark.isoformat(),
-                    stored_wm.isoformat(),
                     self.overlap_seconds,
                 )
             if resume_cursor and stored_state and stored_state.get("cursor"):
@@ -115,13 +104,11 @@ class SyncOrchestrator:
 
                 metrics.records_fetched += len(page_result.records)
 
-                # Validate and normalize
                 valid_records, validation_errors = self.adapter.validate_and_normalize(
                     page_result.records,
                     store_raw=self.store_raw_payload,
                 )
 
-                # Record individual validation errors
                 for v_err in validation_errors:
                     metrics.records_skipped += 1
                     metrics.records_failed += 1
@@ -133,15 +120,12 @@ class SyncOrchestrator:
                         record_identifier=v_err.record_identifier,
                     )
 
-                # Determine highest source_updated_at in the valid batch to advance watermark
                 page_max_watermark: Optional[datetime] = None
                 if valid_records:
                     page_max_watermark = max(r.source_updated_at for r in valid_records)
 
-                # Advance watermark to highest seen timestamp, or preserve existing
                 checkpoint_watermark = page_max_watermark or query_watermark
 
-                # Atomic persistence of records and watermark checkpoint
                 inserted, updated = self.repository.upsert_records_and_checkpoint(
                     records=valid_records,
                     source=self.adapter.source_name,
@@ -154,7 +138,6 @@ class SyncOrchestrator:
 
                 page_count += 1
 
-                # Check stopping conditions
                 if effective_max_pages > 0 and page_count >= effective_max_pages:
                     logger.info("Reached configured max pages limit (%d). Stopping.", effective_max_pages)
                     break
@@ -165,7 +148,6 @@ class SyncOrchestrator:
 
                 cursor = page_result.next_cursor
 
-            # Successful completion
             summary.status = "success"
             summary.ended_at = datetime.now(timezone.utc)
             summary.metrics = metrics
