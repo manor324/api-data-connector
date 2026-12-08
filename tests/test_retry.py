@@ -1,5 +1,3 @@
-"""Tests for retry policy, rate limiting, and HTTP client behavior."""
-
 import email.utils
 from datetime import datetime, timedelta, timezone
 
@@ -7,7 +5,7 @@ import httpx
 import pytest
 
 from connector.client.http import HttpClient
-from connector.client.retry import RateLimitInfo, RetryPolicy
+from connector.client.retry import RetryPolicy
 from connector.exceptions import (
     PermanentError,
     RateLimitError,

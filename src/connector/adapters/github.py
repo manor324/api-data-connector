@@ -16,6 +16,7 @@ from connector.adapters.base import (
 )
 from connector.client.http import HttpClient
 from connector.client.retry import RetryPolicy
+from connector.exceptions import ErrorClass
 from connector.models import GitHubIssueRaw, NormalizedRecord
 
 logger = logging.getLogger(__name__)
@@ -127,12 +128,13 @@ class GitHubIssuesAdapter(BaseSourceAdapter):
                     raw_dict=item if store_raw else None,
                 )
                 valid_records.append(normalized)
-            except (ValidationError, Exception) as exc:
+            except ValidationError as exc:
                 logger.warning(
                     "Skipping malformed record ID %s in %s: %s",
                     item_id,
                     self.repo_slug,
                     exc,
+                    extra={"error_class": ErrorClass.PAYLOAD_VALIDATION.value},
                 )
                 validation_errors.append(
                     ValidationErrorInfo(

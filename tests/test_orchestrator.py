@@ -1,19 +1,14 @@
-"""Tests for SyncOrchestrator: pagination, incremental sync, idempotency, restart/resume, and fault tolerance."""
-
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
-from unittest.mock import MagicMock
 
 import pytest
 
 from connector.adapters.base import BaseSourceAdapter, PageResult, ValidationErrorInfo
-from connector.db.repository import DatabaseRepository
 from connector.models import NormalizedRecord
 from connector.orchestrator.engine import SyncOrchestrator
 
 
 class MockAdapter(BaseSourceAdapter):
-    """Deterministic mock adapter providing controllable pages and validation behavior."""
 
     def __init__(self, pages: List[List[Dict[str, Any]]], fail_on_page: Optional[int] = None) -> None:
         self.pages = pages
@@ -168,7 +163,6 @@ def test_orchestrator_duplicate_prevention_idempotency(repository):
     summary2 = orchestrator.run_sync(run_type="backfill")
     assert summary2.metrics.records_inserted == 0
     assert summary2.metrics.records_updated == 2
-    # Verify zero duplicate rows created!
     assert repository.get_total_records("github", "issues") == 2
 
 

@@ -1,9 +1,5 @@
-"""Tests for CLI command execution."""
-
 import json
 from unittest.mock import patch
-
-import pytest
 
 from connector.cli import main
 
@@ -19,7 +15,7 @@ def test_cli_init_db(temp_db_path, capsys):
 def test_cli_status_json(temp_db_path, capsys):
     with patch.dict("os.environ", {"DATABASE_URL": temp_db_path}):
         main(["init-db"])
-        capsys.readouterr()  # clear buffer
+        capsys.readouterr()
 
         exit_code = main(["status", "--json"])
         assert exit_code == 0

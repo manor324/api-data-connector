@@ -49,7 +49,7 @@ class RetryPolicy:
             now = datetime.now(timezone.utc)
             diff = (parsed_date - now).total_seconds()
             return max(0.0, diff)
-        except Exception:
+        except (TypeError, ValueError):
             return None
 
     @staticmethod

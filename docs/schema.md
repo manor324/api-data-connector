@@ -1,94 +1,75 @@
-# Database Schema Documentation
+# Database Schema
 
-The API Data Connector Platform uses a relational persistence model designed for **idempotency**, **incremental state tracking**, and **auditability**.
-
----
-
-## Entity Relationship Overview
-
-```text
-┌────────────────┐          1:N           ┌────────────────┐
-│   sync_runs    ├───────────────────────►│  sync_errors   │
-└────────────────┘                        └────────────────┘
-
-┌────────────────┐                        ┌────────────────┐
-│ source_records │                        │   sync_state   │
-└────────────────┘                        └────────────────┘
-```
-
----
+The connector stores ingested records, incremental watermarks, run metrics, and per-record errors across four tables.
 
 ## Tables
 
 ### 1. `source_records`
-Stores validated, normalized entity payloads alongside origin timestamps and stable natural keys.
-
-| Column | Type | Nullable | Description |
-| :--- | :--- | :--- | :--- |
-| `id` | `BIGSERIAL` / `INTEGER` | No | Internal auto-increment primary key. |
-| `source` | `VARCHAR(64)` | No | Source platform name (e.g. `'github'`). |
-| `resource` | `VARCHAR(64)` | No | Resource entity type (e.g. `'issues'`). |
-| `external_id` | `VARCHAR(128)` | No | Unique ID from provider (e.g. GitHub issue ID `'1347091'`). |
-| `natural_key` | `VARCHAR(255)` | No | Human-readable composite identifier (`'psf/requests#42'`). |
-| `payload` | `JSON` / `JSONB` | No | Validated and normalized entity attributes. |
-| `source_created_at` | `TIMESTAMPTZ` | Yes | Creation timestamp as reported by provider. |
-| `source_updated_at` | `TIMESTAMPTZ` | No | Last modification timestamp reported by provider. |
-| `synced_at` | `TIMESTAMPTZ` | No | Local timestamp when this record was ingested. |
-| `raw_payload` | `JSON` / `JSONB` | Yes | Complete raw provider payload (optional retention). |
-
-**Constraints & Indexes**:
-- `UNIQUE (source, resource, external_id)`: Enables PostgreSQL `ON CONFLICT DO UPDATE` upserts.
-- Index on `(source, resource, source_updated_at)`: Optimizes incremental watermark queries.
-- Index on `(source, resource, external_id)`: Optimizes fast batch conflict resolution.
-
----
-
-### 2. `sync_state`
-Persists the high-watermark timestamp and pagination cursor per data pipeline.
-
-| Column | Type | Nullable | Description |
-| :--- | :--- | :--- | :--- |
-| `source` | `VARCHAR(64)` | No | Pipeline source (`'github'`). Part of PK. |
-| `resource` | `VARCHAR(64)` | No | Pipeline resource (`'issues'`). Part of PK. |
-| `watermark` | `TIMESTAMPTZ` | Yes | Highest `source_updated_at` committed to storage. |
-| `cursor` | `VARCHAR(255)` | Yes | Next-page link or token for resume operations. |
-| `updated_at` | `TIMESTAMPTZ` | No | Timestamp of the most recent state checkpoint. |
-
-**Constraints**:
-- `PRIMARY KEY (source, resource)`
-
----
-
-### 3. `sync_runs`
-Maintains a verifiable ledger of every synchronization execution.
-
-| Column | Type | Nullable | Description |
-| :--- | :--- | :--- | :--- |
-| `run_id` | `VARCHAR(36)` | No | UUID v4 primary key. |
-| `source` | `VARCHAR(64)` | No | Pipeline source. |
-| `resource` | `VARCHAR(64)` | No | Pipeline resource. |
-| `run_type` | `VARCHAR(32)` | No | Ingestion mode: `'incremental'` or `'backfill'`. |
-| `status` | `VARCHAR(32)` | No | Lifecycle status: `'running'`, `'success'`, `'failed'`. |
-| `started_at` | `TIMESTAMPTZ` | No | Ingestion start time. |
-| `ended_at` | `TIMESTAMPTZ` | Yes | Ingestion termination time. |
-| `records_fetched` | `INTEGER` | No | Total raw records received from API. |
-| `records_inserted` | `INTEGER` | No | Net new rows inserted into `source_records`. |
-| `records_updated` | `INTEGER` | No | Existing rows updated via `ON CONFLICT`. |
-| `records_skipped` | `INTEGER` | No | Invalid rows rejected during validation. |
-| `records_failed` | `INTEGER` | No | Processing errors encountered during run. |
-| `error_message` | `TEXT` | Yes | Diagnostic message if run failed. |
-
----
-
-### 4. `sync_errors`
-Diagnostic error store capturing invalid or corrupt payloads without halting the pipeline.
 
 | Column | Type | Nullable | Description |
 | :--- | :--- | :--- | :--- |
 | `id` | `BIGSERIAL` / `INTEGER` | No | Auto-increment primary key. |
-| `run_id` | `VARCHAR(36)` | No | Foreign Key references `sync_runs.run_id`. |
-| `record_identifier`| `VARCHAR(255)` | Yes | Source record ID that triggered the error. |
-| `stage` | `VARCHAR(32)` | No | Pipeline stage: `'fetch'`, `'validate'`, `'persist'`. |
-| `error_type` | `VARCHAR(64)` | No | Exception class or taxonomy category. |
-| `message` | `TEXT` | No | Full diagnostic error description. |
-| `created_at` | `TIMESTAMPTZ` | No | Timestamp when the error occurred. |
+| `source` | `VARCHAR(64)` | No | Source platform name (e.g. `github`). |
+| `resource` | `VARCHAR(64)` | No | Resource entity type (e.g. `issues`). |
+| `external_id` | `VARCHAR(128)` | No | Provider record ID. |
+| `natural_key` | `VARCHAR(255)` | No | Composite identifier (`owner/repo#number`). |
+| `payload` | `JSON` / `JSONB` | No | Validated entity fields. |
+| `source_created_at` | `TIMESTAMPTZ` | Yes | Creation timestamp from provider. |
+| `source_updated_at` | `TIMESTAMPTZ` | No | Last modification timestamp from provider. |
+| `synced_at` | `TIMESTAMPTZ` | No | Local ingestion timestamp. |
+| `raw_payload` | `JSON` / `JSONB` | Yes | Optional raw provider payload. |
+
+Constraints and indexes:
+- `UNIQUE (source, resource, external_id)` for `ON CONFLICT DO UPDATE` upserts.
+- `ix_source_resource_updated` on `(source, resource, source_updated_at)`.
+- `ix_source_resource_ext_id` on `(source, resource, external_id)`.
+
+### 2. `sync_state`
+
+| Column | Type | Nullable | Description |
+| :--- | :--- | :--- | :--- |
+| `source` | `VARCHAR(64)` | No | Pipeline source (PK). |
+| `resource` | `VARCHAR(64)` | No | Pipeline resource (PK). |
+| `watermark` | `TIMESTAMPTZ` | Yes | Highest committed `source_updated_at`. |
+| `cursor` | `VARCHAR(255)` | Yes | Next-page link or page number for resume. |
+| `updated_at` | `TIMESTAMPTZ` | No | Last checkpoint update timestamp. |
+
+### 3. `sync_runs`
+
+| Column | Type | Nullable | Description |
+| :--- | :--- | :--- | :--- |
+| `run_id` | `VARCHAR(36)` | No | UUID primary key. |
+| `source` | `VARCHAR(64)` | No | Pipeline source. |
+| `resource` | `VARCHAR(64)` | No | Pipeline resource. |
+| `run_type` | `VARCHAR(32)` | No | `incremental` or `backfill`. |
+| `status` | `VARCHAR(32)` | No | `running`, `success`, or `failed`. |
+| `started_at` | `TIMESTAMPTZ` | No | Run start timestamp. |
+| `ended_at` | `TIMESTAMPTZ` | Yes | Run end timestamp. |
+| `finished_at` | `TIMESTAMPTZ` | Yes | Run finish timestamp. |
+| `records_fetched` | `INTEGER` | No | Raw records returned by API. |
+| `records_inserted` | `INTEGER` | No | Net new rows inserted. |
+| `records_updated` | `INTEGER` | No | Existing rows updated via upsert. |
+| `records_succeeded` | `INTEGER` | No | Total records inserted or updated. |
+| `records_skipped` | `INTEGER` | No | Records skipped during validation. |
+| `records_failed` | `INTEGER` | No | Failed records. |
+| `retry_count` | `INTEGER` | No | HTTP retries performed during run. |
+| `error_counts_by_class` | `JSON` | No | Map of `error_class` to occurrence count. |
+| `avg_latency_ms` | `FLOAT` | Yes | Mean outbound request latency (ms). |
+| `p95_latency_ms` | `FLOAT` | Yes | 95th percentile outbound latency (ms). |
+| `throughput_rps` | `FLOAT` | Yes | Succeeded records per second. |
+| `sync_delay_sec` | `FLOAT` | Yes | Seconds between `finished_at` and latest watermark. |
+| `error_message` | `TEXT` | Yes | Fatal run error message, if any. |
+
+### 4. `sync_errors`
+
+| Column | Type | Nullable | Description |
+| :--- | :--- | :--- | :--- |
+| `id` | `BIGSERIAL` / `INTEGER` | No | Auto-increment primary key. |
+| `run_id` | `VARCHAR(36)` | No | Foreign key to `sync_runs.run_id`. |
+| `correlation_id` | `VARCHAR(64)` | Yes | Outbound request correlation ID, when applicable. |
+| `record_identifier` | `VARCHAR(255)` | Yes | Source record ID that failed. |
+| `stage` | `VARCHAR(32)` | No | `fetch`, `validate`, or `orchestrate`. |
+| `error_class` | `VARCHAR(64)` | No | Failure taxonomy (`auth_error`, `rate_limit`, `server_error`, `network_error`, `payload_validation`, `client_error`, `unexpected_error`). |
+| `error_type` | `VARCHAR(64)` | No | Exception class name. |
+| `message` | `TEXT` | No | Diagnostic error details. |
+| `created_at` | `TIMESTAMPTZ` | No | Error timestamp. |

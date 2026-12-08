@@ -1,9 +1,6 @@
-"""Tests for GitHub Issues adapter."""
-
 from datetime import datetime, timezone
 
 import httpx
-import pytest
 
 from connector.adapters.github import GitHubIssuesAdapter
 from connector.client.http import HttpClient

@@ -1,9 +1,5 @@
-"""Tests for database persistence, upsert mechanics, idempotency, and run tracking."""
-
 from datetime import datetime, timezone
 from uuid import uuid4
-
-import pytest
 
 from connector.models import NormalizedRecord, RunSummary, SyncMetrics
 
@@ -52,7 +48,6 @@ def test_upsert_first_insert_and_idempotent_duplicate_prevention(repository):
     )
     assert ins2 == 0
     assert upd2 == 2
-    # Total count in database must strictly remain 2!
     assert repository.get_total_records("github", "issues") == 2
 
 

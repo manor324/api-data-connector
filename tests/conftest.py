@@ -1,14 +1,9 @@
-"""Shared pytest fixtures and deterministic sample data."""
-
 from __future__ import annotations
 
-import tempfile
-from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict
 
 import pytest
-from sqlalchemy import create_engine
 
 from connector.db.repository import DatabaseRepository
 
@@ -86,10 +81,8 @@ def sample_pr_raw() -> Dict[str, Any]:
 def sample_malformed_issue() -> Dict[str, Any]:
     return {
         "id": 1003,
-        # Missing required 'number'
         "title": "Malformed item",
         "state": "open",
-        # Invalid date format
         "created_at": "invalid-date",
         "updated_at": "invalid-date",
         "html_url": "https://github.com/psf/requests/issues/1003",

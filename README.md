@@ -1,175 +1,120 @@
 # API Data Connector
 
-A Python data connector that extracts records from paginated REST APIs, validates schemas, and incrementally synchronises them into PostgreSQL.
-
-Built to handle real-world ingestion challenges: timestamp-based incremental watermarks, late-arriving updates, idempotent relational upserts, and rate limit backoff.
-
----
+An incremental ELT connector in Python that extracts paginated records from REST APIs, validates payloads with Pydantic v2, persists records into PostgreSQL via `ON CONFLICT DO UPDATE` upserts, and tracks run telemetry, request correlation IDs, and classified errors in relational tables.
 
 ## Architecture
 
-```mermaid
-flowchart TD
-    API["External API (GitHub REST)"] <-->|Retries & Jittered Backoff| HTTPClient["HttpClient"]
-    HTTPClient --> Adapter["GitHubIssuesAdapter"]
-    Adapter -->|Raw Dicts| Validator["Pydantic Validation"]
-    Validator -->|Normalized Records| Orchestrator["SyncOrchestrator"]
-    Validator -.->|Invalid Items| SyncErrors[("sync_errors")]
-    
-    Orchestrator <-->|Watermark / Cursor| SyncState[("sync_state")]
-    Orchestrator -->|Atomic Upsert Transaction| SourceRecords[("source_records")]
-    Orchestrator -->|Run Audit| SyncRuns[("sync_runs")]
+```text
+External REST API
+       |
+       v
+HttpClient (httpx, correlation_id, Retry-After / jittered backoff)
+       |
+       v
+GitHubIssuesAdapter (RFC 5988 Link pagination + Pydantic v2 validation)
+       |
+       +--> valid records ---> SyncOrchestrator ---> PostgreSQL / SQLite
+       |                       (30s watermark        - source_records (ON CONFLICT upsert)
+       |                        rewind + atomic      - sync_state (watermark + cursor)
+       |                        checkpointing)       - sync_runs (latency, rps, error counts)
+       |
+       +--> invalid records ---------------------> sync_errors (error_class + run_id FK)
 ```
 
-### Key Design Choices
+Key behaviors:
+- **Idempotent upserts**: Records are keyed on `(source, resource, external_id)` using `ON CONFLICT DO UPDATE` so re-syncing overlapping windows updates existing rows without duplicates.
+- **Watermark overlap window**: Incremental runs rewind the saved `watermark` by `CONNECTOR_OVERLAP_SECONDS` (default `30s`) to catch late-committed provider writes.
+- **Transactional checkpointing**: Each page's record upserts and `sync_state` checkpoint commit in the same database transaction.
+- **Structured JSON logging and error taxonomy**: Emits single-line JSON logs carrying `run_id`, `correlation_id`, `endpoint`, `page`, `status_code`, `attempt`, `latency_ms`, and `error_class` (`auth_error`, `rate_limit`, `server_error`, `network_error`, `payload_validation`).
 
-- **Source Decoupling**: API-specific pagination (RFC 5988 `Link` headers, query parameters, auth) is isolated in adapter classes behind `BaseSourceAdapter`. Downstream storage does not know about the upstream HTTP structure.
-- **Idempotent Upserts**: Records are stored using composite natural keys `(source, resource, external_id)` with PostgreSQL `ON CONFLICT DO UPDATE`. Re-syncing the same data updates modified fields in place without generating duplicate rows.
-- **Watermark Overlap Buffer**: Pure equality watermarks (`since = last_watermark`) miss records committed during provider clock skew or transaction commit lag. The orchestrator rewinds the query watermark by a configurable buffer (default 30 seconds), relying on upserts to handle re-evaluated records safely.
-- **Transactional Checkpointing**: Records and the watermark state are committed in the same database transaction per page. If a run is interrupted, it rolls back cleanly and resumes from the last completed page cursor or watermark.
-- **Bounded Jittered Backoff**: Network timeouts and HTTP 429/5xx errors use exponential backoff with full jitter to avoid synchronization spikes, and respect `Retry-After` headers.
+## Tech Stack
 
----
+- Python 3.11+ (tested on 3.14.4)
+- HTTPX (`httpx.Client` + `httpx.MockTransport` for offline tests)
+- Pydantic v2
+- SQLAlchemy 2.0 Core + Psycopg 3
+- PostgreSQL 16 (Docker) and SQLite (offline tests / local fallback)
+- Pytest
 
-## Database Schema
+## Local Setup
 
-- **`source_records`**: Stores normalized payloads, provider timestamps, and natural keys with `UNIQUE(source, resource, external_id)`.
-- **`sync_state`**: Stores the high-watermark timestamp and resume cursor per source and resource.
-- **`sync_runs`**: Records run metadata, status (`running`, `success`, `failed`), timestamps, and exact counters (`fetched`, `inserted`, `updated`, `skipped`, `failed`).
-- **`sync_errors`**: Dead-letter store for invalid payloads or stage errors, allowing valid records to proceed.
-
----
-
-## Getting Started
-
-### Prerequisites
-- Python 3.11+
-- Docker (for local PostgreSQL)
-
-### 1. Setup Virtual Environment
+1. Create a virtual environment and install dependencies:
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
-### 2. Configure Environment
+2. Configure environment variables:
 ```bash
 cp .env.example .env
 ```
-Default configuration connects to local PostgreSQL:
-```ini
-DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/connector_db
-GITHUB_OWNER=psf
-GITHUB_REPO=requests
-CONNECTOR_PAGE_SIZE=50
-CONNECTOR_MAX_PAGES=0
-CONNECTOR_MAX_RETRIES=4
-CONNECTOR_BACKOFF_FACTOR=1.5
-CONNECTOR_OVERLAP_SECONDS=30
-CONNECTOR_STORE_RAW_PAYLOAD=false
-```
-*(You can also set `DATABASE_URL=sqlite:///connector.db` for zero-Docker testing).*
+By default `.env.example` targets PostgreSQL at `postgresql+psycopg://postgres:postgres@localhost:5432/connector_db`. Set `DATABASE_URL=sqlite:///connector.db` if running without Docker.
 
-### 3. Start PostgreSQL & Initialize Tables
+3. Start PostgreSQL and initialize the schema:
 ```bash
 ./scripts/db.sh up
 connector init-db
 ```
 
----
+## Commands
 
-## CLI Usage
-
-### Incremental Sync
-Sync records updated since the last committed watermark:
+Run an incremental sync (capped to 2 pages):
 ```bash
 connector sync --max-pages 2
 ```
-Example output:
-```text
-Starting incremental sync for psf/requests...
-2026-11-23 23:56:03 [INFO] connector.orchestrator.engine: Fetching page 1 for github/issues (cursor=None, watermark=2026-01-01T11:59:30+00:00)
-2026-11-23 23:56:04 [INFO] httpx: HTTP Request: GET https://api.github.com/repos/psf/requests/issues?state=all&sort=updated&direction=asc&per_page=10&page=1 "HTTP/1.1 200 OK"
-2026-11-23 23:56:04 [INFO] connector.orchestrator.engine: Sync completed successfully. Fetched: 10, Inserted: 10, Updated: 0, Skipped: 0, Failed: 0
 
-=== Sync Run Summary ===
-Run ID:           aafa2f44-24ab-4e19-b8ef-ea8b89ea7ae8
-Status:           SUCCESS
-Started:          2026-11-23T18:26:03.876863+00:00
-Ended:            2026-11-23T18:26:04.862673+00:00
-Records Fetched:  10
-Records Inserted: 10
-Records Updated:  0
-Records Skipped:  0
-Records Failed:   0
-```
-
-### Check Idempotency
-Re-running the sync demonstrates that previously ingested records are updated rather than duplicated:
+Run a historical backfill from a specific timestamp:
 ```bash
-connector sync --max-pages 1
-```
-```text
-=== Sync Run Summary ===
-Status:           SUCCESS
-Records Fetched:  10
-Records Inserted: 8
-Records Updated:  2
-Records Skipped:  0
-Records Failed:   0
+connector backfill --since 2026-01-01T00:00:00Z --pages 5
 ```
 
-### Check Status & History
+Inspect SQL-backed operational metrics (recent runs, `avg_latency_ms`, `p95_latency_ms`, `throughput_rps`, `sync_delay_sec`, and errors grouped by `error_class`):
 ```bash
-connector status
-```
-```text
-========================================
-      API DATA CONNECTOR STATUS         
-========================================
-Target Repository: psf/requests
-Database URL:      postgresql+psycopg://postgres:postgres@localhost:5432/connector_db
-Total Stored:      19 records
-Logged Errors:     0
-Last Watermark:    2026-01-11 20:13:33+00:00
-Last Page Cursor:  https://api.github.com/repositories/1362490/issues?...
-State Updated:     2026-11-23 18:26:11.876772+00:00
-
---- Recent Sync Runs ---
-[2026-11-23 18:26:11] Run 38ffd8c0 | INCREMENTAL | Status: success | Fetched: 10 | +8 ins, ~2 upd, !0 fail
-[2026-11-23 18:26:03] Run aafa2f44 | INCREMENTAL | Status: success | Fetched: 10 | +10 ins, ~0 upd, !0 fail
+python -m connector.report --limit 10
+# or via the main CLI:
+connector report --limit 10
+connector report --json
 ```
 
-### Reset State
-Clears the watermark and cursor to rerun an initial backfill:
+Reset stored watermark and page cursor:
 ```bash
 connector reset-state
 ```
 
----
-
 ## Testing
 
-The test suite runs offline using `httpx.MockTransport` and deterministic fixtures, plus PostgreSQL integration checks when the local container is up.
+The test suite uses `httpx.MockTransport` for HTTP interactions and temporary SQLite databases for unit/orchestrator tests, plus an integration test against the local PostgreSQL container when reachable.
 
 ```bash
 pytest
 ```
 
-Tests cover:
-- Multi-page pagination traversal
-- Malformed payload skipping and error ledger recording
-- Rate limiting (HTTP 429) and `Retry-After` header parsing
-- Jittered retry backoff and retry exhaustion
-- Atomic upserts and duplicate prevention
-- Checkpoint persistence and crash recovery
-- CLI execution and JSON serialization
+## Throughput Benchmark
 
----
+`scripts/benchmark.py` measures end-to-end validation, batch upsert, and checkpoint throughput using synthetic in-memory pages (no external network I/O):
 
-## Limitations
+```bash
+python scripts/benchmark.py --records 1000 --page-size 50
+# Against local PostgreSQL:
+python scripts/benchmark.py --records 1000 --page-size 50 --database-url postgresql+psycopg://postgres:postgres@localhost:5432/connector_db
+```
 
-- **Hard Deletes**: The GitHub REST API does not provide deletion tombstones for permanently removed issues. Reflecting hard deletes requires periodic full reconciliation.
-- **Provider Lag**: The default overlap buffer is 30 seconds. If an API provider has commit delays exceeding that window, `CONNECTOR_OVERLAP_SECONDS` should be scaled accordingly.
-- **Unauthenticated Rate Limits**: GitHub limits unauthenticated requests to 60 req/hr. Set `GITHUB_TOKEN` in `.env` for 5,000 req/hr.
+Measured local results (`1,000` synthetic records, `page_size=50`, 20 pages, excluding upstream HTTP latency):
+- **PostgreSQL 16 (Docker, localhost)**: `0.931s` (`1074.0 rec/s`) on initial backfill (`1000` inserted); `0.913s` (`1094.9 rec/s`) on repeat idempotent run (`0` inserted, `1000` updated).
+- **SQLite (local temp file)**: `0.269s` (`3712.0 rec/s`) on initial backfill; `0.292s` (`3427.3 rec/s`) on repeat run.
+
+## Incident Reports (Controlled Simulations)
+
+Root-cause analyses documenting simulated failure scenarios reproduced in the offline test suite:
+- [01-api-rate-limiting.md](docs/incident-reports/01-api-rate-limiting.md) — Simulated HTTP 429 burst, `Retry-After` handling, and correlation ID tracing.
+- [02-malformed-payload-isolation.md](docs/incident-reports/02-malformed-payload-isolation.md) — Simulated mid-batch schema corruption isolated to `sync_errors` under `payload_validation`.
+
+Additional reference docs: [docs/architecture.md](docs/architecture.md), [docs/schema.md](docs/schema.md), [docs/decisions.md](docs/decisions.md).
+
+## Known Limitations
+
+- **Single-process sequential sync**: Pages are fetched and committed sequentially in one process; no distributed worker queue or parallel page fetching is implemented.
+- **Hard deletes**: GitHub's issues REST endpoint does not emit deletion tombstones, so permanently deleted upstream records are not removed locally without a full reconciliation pass.
+- **Offline test scope**: Automated tests exercise `httpx.MockTransport` and simulated failure fixtures rather than a live upstream API.
+- **Unauthenticated GitHub quota**: Requests without `GITHUB_TOKEN` are limited by GitHub to 60 requests/hour.

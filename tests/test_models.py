@@ -1,5 +1,3 @@
-"""Tests for Pydantic schema validation and normalization."""
-
 from datetime import datetime, timezone
 
 import pytest
@@ -7,8 +5,6 @@ from pydantic import ValidationError
 
 from connector.models import (
     GitHubIssueRaw,
-    GitHubUser,
-    NormalizedRecord,
     RunSummary,
     SyncMetrics,
 )

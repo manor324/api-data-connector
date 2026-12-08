@@ -1,9 +1,8 @@
-"""Database schema definitions using SQLAlchemy Core."""
-
 from sqlalchemy import (
     BigInteger,
     Column,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -18,6 +17,7 @@ from sqlalchemy.types import JSON
 
 metadata = MetaData()
 
+# Composite unique constraint on (source, resource, external_id) enables idempotent upserts
 source_records = Table(
     "source_records",
     metadata,
@@ -56,11 +56,19 @@ sync_runs = Table(
     Column("status", String(32), nullable=False),
     Column("started_at", DateTime(timezone=True), nullable=False),
     Column("ended_at", DateTime(timezone=True), nullable=True),
+    Column("finished_at", DateTime(timezone=True), nullable=True),
     Column("records_fetched", Integer, nullable=False, default=0),
     Column("records_inserted", Integer, nullable=False, default=0),
     Column("records_updated", Integer, nullable=False, default=0),
+    Column("records_succeeded", Integer, nullable=False, default=0),
     Column("records_skipped", Integer, nullable=False, default=0),
     Column("records_failed", Integer, nullable=False, default=0),
+    Column("retry_count", Integer, nullable=False, default=0),
+    Column("error_counts_by_class", JSON, nullable=False, default=dict),
+    Column("avg_latency_ms", Float, nullable=True, default=0.0),
+    Column("p95_latency_ms", Float, nullable=True, default=0.0),
+    Column("throughput_rps", Float, nullable=True, default=0.0),
+    Column("sync_delay_sec", Float, nullable=True),
     Column("error_message", Text, nullable=True),
 )
 
@@ -69,8 +77,10 @@ sync_errors = Table(
     metadata,
     Column("id", BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True),
     Column("run_id", String(36), ForeignKey("sync_runs.run_id", ondelete="CASCADE"), nullable=False),
+    Column("correlation_id", String(64), nullable=True),
     Column("record_identifier", String(255), nullable=True),
     Column("stage", String(32), nullable=False),
+    Column("error_class", String(64), nullable=False, default="unexpected_error"),
     Column("error_type", String(64), nullable=False),
     Column("message", Text, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),

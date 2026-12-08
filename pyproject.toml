@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "api-data-connector"
 version = "0.1.0"
-description = "A reliable, production-grade API data ingestion and incremental synchronisation platform."
+description = "Incremental API data connector with PostgreSQL upserts, retry handling, and run telemetry."
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [{ name = "Collaborator", email = "dev@example.com" }]

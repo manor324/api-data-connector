@@ -1,9 +1,7 @@
-"""Pydantic schemas for raw payloads, normalized records, and run metrics."""
-
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -115,8 +113,15 @@ class SyncMetrics(BaseModel):
     records_fetched: int = 0
     records_inserted: int = 0
     records_updated: int = 0
+    records_succeeded: int = 0
     records_skipped: int = 0
     records_failed: int = 0
+    retry_count: int = 0
+    error_counts_by_class: Dict[str, int] = Field(default_factory=dict)
+    avg_latency_ms: float = 0.0
+    p95_latency_ms: float = 0.0
+    throughput_rps: float = 0.0
+    sync_delay_sec: Optional[float] = None
 
 
 class RunSummary(BaseModel):
@@ -127,5 +132,6 @@ class RunSummary(BaseModel):
     status: str
     started_at: datetime
     ended_at: Optional[datetime] = None
+    finished_at: Optional[datetime] = None
     metrics: SyncMetrics = Field(default_factory=SyncMetrics)
     error_message: Optional[str] = None
